@@ -20,7 +20,7 @@ from app.llm.provider import LLMProvider
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
 MAX_CLARIFICATION_ROUNDS = 2
-AMBIGUITY_PROMPT_VERSION = "1"  # prompts/ambiguity_analysis_v{N}.txt; Phase 7 freezes the winner
+AMBIGUITY_PROMPT_VERSION = "2"  # FROZEN (Phase 7): v2 beats v1 on every gate metric, same model (see eval/reports)
 
 
 # ---------------------------------------------------------------- structured outputs

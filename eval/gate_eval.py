@@ -82,7 +82,7 @@ def run(provider_name: str, model: str | None, prompt_version: str, use_cache: b
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--provider", choices=["gemini", "groq", "ollama"], required=True)
+    ap.add_argument("--provider", choices=["gemini", "groq", "nim", "ollama"], required=True)
     ap.add_argument("--model", default=None)
     ap.add_argument("--prompt-version", default=clarification.AMBIGUITY_PROMPT_VERSION)
     args = ap.parse_args()

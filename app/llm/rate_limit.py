@@ -50,6 +50,11 @@ class TokenWindowLimiter:
                 self._sleep(max(0.05, 60.0 - (now - self._events[0][0])))
 
 
+def split_keys(api_key: str) -> list[str]:
+    """`KEY_A,KEY_B` -> ['KEY_A', 'KEY_B']; lets one env var hold several free-tier keys."""
+    return [k.strip() for k in (api_key or "").split(",") if k.strip()]
+
+
 def estimate_tokens(*texts: str, output_allowance: int = 600) -> int:
     """Rough request cost: chars/3.5 for the prompt plus room for the reply (incl. reasoning)."""
     return int(sum(len(t) for t in texts) / 3.5) + output_allowance

@@ -9,7 +9,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.llm.json_mode import parse_structured, schema_instructions
 from app.llm.provider import LLMError, LLMProvider, T
-from app.llm.rate_limit import RateLimiter, estimate_tokens, retry_after_seconds
+from app.llm.rate_limit import RateLimiter, estimate_tokens, retry_after_seconds, split_keys
 
 _BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 _RETRY_STATUSES = {429, 503}
@@ -22,15 +22,15 @@ class GeminiProvider(LLMProvider):
     name = "gemini"
 
     def __init__(self, api_key: str, model: str, timeout: float = 30.0):
-        if not api_key:
+        self._keys = split_keys(api_key)
+        if not self._keys:
             raise LLMError("GEMINI_API_KEY is not set")
-        self._key = api_key
+        self._ki = 0  # index of the key currently in use; rotates on 429
         self._model = model
         self._client = httpx.Client(timeout=timeout)
-        self._limiter = RateLimiter(_MIN_INTERVAL_S)
+        self._limiter = RateLimiter(_MIN_INTERVAL_S / len(self._keys))
 
     def _call(self, system: str, user: str, temperature: float, *, json_mode: bool) -> str:
-        url = f"{_BASE}/{self._model}:generateContent?key={self._key}"
         body = {
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": user}]}],
@@ -39,11 +39,17 @@ class GeminiProvider(LLMProvider):
         if json_mode:
             body["generationConfig"]["responseMimeType"] = "application/json"
         resp = None
-        for attempt in range(_MAX_SERVER_RETRIES + 1):
+        n = len(self._keys)
+        url = f"{_BASE}/{self._model}:generateContent"
+        for attempt in range(_MAX_SERVER_RETRIES * n + 1):
             self._limiter.wait()
-            resp = self._client.post(url, json=body)
-            if resp.status_code not in _RETRY_STATUSES or attempt == _MAX_SERVER_RETRIES:
+            resp = self._client.post(url, headers={"x-goog-api-key": self._keys[self._ki]}, json=body)
+            if resp.status_code not in _RETRY_STATUSES or attempt == _MAX_SERVER_RETRIES * n:
                 break
+            if resp.status_code == 429 and n > 1:
+                self._ki = (self._ki + 1) % n  # this key is rate-limited: try the next one
+                if (attempt + 1) % n:  # only back off once every key has been tried
+                    continue
             # honor the server's own retry hint (a per-minute limit can't be outwaited in 2-8s)
             time.sleep(retry_after_seconds(resp, _BACKOFF_SECONDS * (2**attempt)))
         if resp.status_code != 200:

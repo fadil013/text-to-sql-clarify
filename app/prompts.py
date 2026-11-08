@@ -9,6 +9,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 PROMPTS_DIR = ROOT / "prompts"
 CONFIG_DIR = ROOT / "config"
+SQL_GENERATION_PROMPT = "sql_generation_v2.txt"  # v2: anchors relative dates on CURRENT_DATE, not max(dim_date)
 
 
 @lru_cache
@@ -43,7 +44,7 @@ def _compact_glossary() -> str:
 
 
 def sql_generation_system_prompt() -> str:
-    template = _read(PROMPTS_DIR / "sql_generation_v1.txt")
+    template = _read(PROMPTS_DIR / SQL_GENERATION_PROMPT)
     return template.format(schema_docs=_compact_schema_docs(), glossary=_compact_glossary())
 
 

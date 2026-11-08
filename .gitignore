@@ -18,3 +18,5 @@ eval/reports/*.tmp
 # local data exports
 exports/
 eval/.cache/
+node_modules/
+frontend/node_modules/

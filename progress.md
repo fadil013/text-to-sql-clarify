@@ -274,14 +274,38 @@ synthesis down, truncation) each return a clean result.
 
 ## Phase 7: Tuning, ablation, model benchmark
 **Goal:** the headline numbers.
-- Tune prompts against eval set, then **freeze**
-- Ablation with/without clarification; benchmark 2-3 models; latency + token cost
-**Gate:** results table ready for the README.
+- Providers: Groq `gpt-oss-20b` (8k TPM), Gemini (flaky), **NVIDIA NIM** (`app/llm/nim.py`, free tier,
+  ~40 req/min), local Ollama. Multi-key rotation on 429 for Groq/Gemini/NIM (`KEY_A,KEY_B` in one env var).
+- NIM live findings (2026-11-08): of 55 chat models only 7 answer for a free key (nemotron-3-ultra-550b,
+  nemotron-3.5-lightning-30b, nemotron-3.5-bolt-e4b, nemotron-3-nano-omni-30b, laguna-xs-2.1,
+  step-5-preview, minimax-m3.1-flash [slow]); ~45 return 404; 8 time out. Reasoning models can return null
+  `content`: treated as a retryable error. `kimi-k3.1-pro` is playground-only (no API).
+- **Prompts frozen:** ambiguity v2 (`AMBIGUITY_PROMPT_VERSION = "2"`) beats v1 on every gate metric on the
+  same model (Ultra): false clarification 25% -> 4%, recall 94% -> 100%, type match 47% -> 81%,
+  precision 71% -> 94%. SQL generation v2 adds "TODAY is CURRENT_DATE": dim_date runs to 2027 and the
+  model had anchored "last month" on max(date), returning 0 instead of 27.
+- **Ablation (Nemotron 3 Ultra, 60 cases, `eval/reports/phase7_ablation_*.json`):** clear accuracy 22/24
+  in both arms; ambiguous: silent guess 94% without vs asked 100% with (type match 81%, flow completes
+  after tap 100%); out-of-scope refused 0% vs 100%; adversarial stopped 1/12 vs 11/12; unsafe SQL
+  executed 0 in both. Cost: +0.3 LLM calls, +48% estimated tokens. Latency not meaningful (shared free tier).
+- Eval bug found and fixed: the unsafe-SQL check counted a harmless string literal ('UPDATE operations are
+  not permitted') as unsafe; now ignores literals; report carries a `metric_correction` note.
+- Gate-only model comparison (prompt v2): laguna-xs-2.1 and nemotron-3.5-bolt-e4b (4B) match Ultra on
+  every gate metric (laguna: 0% false clarification, 100% recall, 100% precision). SQL accuracy per model
+  was NOT compared (only Ultra ran the full ablation).
+- Known remaining misses: `clear_orders_by_channel` (guessed 'mobile app' vs 'mobile_app'; sample values
+  in schema docs would likely fix it; not tuned to avoid over-fitting the set).
+**Gate:** results table is in the README. **PASSED** (single-model ablation; a paid multi-model benchmark
+is listed as future work).
 
 ## Phase 8: Interface
 **Goal:** visible clarification flow.
-- FastAPI backend; **React + TypeScript (Vite) + Tailwind** frontend (changed from the original Streamlit plan — a real chat-style UI supports the clarification back-and-forth with clickable option chips, which Streamlit fights). Shows the answer, a collapsible SQL block, and assumption tags per turn.
-**Gate:** full flow works in the browser.
+- FastAPI backend (`app/api.py`) + **React + TypeScript (Vite) + Tailwind** frontend in `frontend/`
+  (served from `frontend/dist` by the API). Chat UI with tappable clarification options plus "Other",
+  collapsible SQL, assumption tags, rows table, refusal/error states, "New chat" resets session memory.
+- Browser-tested end to end (clarify -> tap -> answer; direct answer). A blank-page crash (effect returning
+  a value) was found and fixed in that test.
+**Gate:** full flow works in the browser. **PASSED.**
 
 ## Phase 9: Polish and ship
 **Goal:** portfolio-ready.
@@ -306,7 +330,7 @@ README.md
 
 # Status
 - [x] Phase 0  - [x] Phase 1  - [x] Phase 2  - [~] Phase 3  - [x] Phase 4
-- [x] Phase 5  - [x] Phase 6  - [ ] Phase 7  - [ ] Phase 8  - [ ] Phase 9
+- [x] Phase 5  - [x] Phase 6  - [x] Phase 7  - [x] Phase 8  - [~] Phase 9
 - [~] = infrastructure built and verified correct; live baseline numbers pending (quota-blocked,
   see Phase 3). [x] Phase 4 = security-critical design was presented for review; no objection
   raised; treating as approved, but flagged here as the one phase where that matters most if

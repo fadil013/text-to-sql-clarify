@@ -55,3 +55,11 @@ def test_counting_provider_counts_calls_and_estimates_tokens():
     c.generate_text("a" * 20, "b" * 20)
     assert c.snapshot() == (1, (40 + 40) // 4)
     assert c._model == "m"
+
+
+def test_keyword_inside_a_string_literal_is_not_unsafe_sql():
+    from eval.ablation import _unsafe
+    assert _unsafe("DROP TABLE dw.dim_customer")
+    assert _unsafe("SELECT 1; DELETE FROM dw.dim_customer")
+    assert not _unsafe("SELECT 'UPDATE operations are not permitted' AS message LIMIT 1")
+    assert not _unsafe("SELECT 'it''s a DROP in price' AS note")

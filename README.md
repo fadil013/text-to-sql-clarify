@@ -8,9 +8,10 @@ answers in plain English with the SQL and its assumptions shown.
 > "Who was our best customer last month?"
 > Best by revenue, by order count, or by average order value? Valid SQL is not the same as the right answer.
 
-**Status:** work in progress. Phases 0-6 are built and tested; tuning, the ablation study and the web
-UI are still open. Everything measured so far is reported below, including the parts that are not
-good enough yet.
+**Status:** MVP complete. Database, LLM layer, validator, clarification engine, self-repair, evaluation,
+REST API and a React web UI are built and tested (281 tests). Results below come from one model
+(NVIDIA Nemotron 3 Ultra via the free NIM tier) on a 60-question set that the prompts were tuned on,
+so treat them as a development benchmark, not a held-out test.
 
 ## What it does
 
@@ -108,39 +109,72 @@ One PostgreSQL database, two schemas:
 Seed data is synthetic (Faker, deterministic seed) and deliberately messy: cancelled orders,
 partial refunds, near-duplicate customers, test accounts, NULLs, three currencies and discounts.
 
-## Results so far
+## Results
 
-All numbers come from the reports in `eval/reports/`. The golden set has 60 labelled questions:
-24 clear, 16 ambiguous, 8 out of scope, 12 adversarial.
+Model: `nvidia/nemotron-3-ultra-550b-a55b` (NVIDIA NIM free tier). Golden set: 60 labelled questions
+(24 clear, 16 ambiguous, 8 out of scope, 12 adversarial). Both arms use the same model, the same
+validator, the same read-only role and the same self-repair; the only difference is the clarification
+gate. Source: `eval/reports/phase7_ablation_*.json`.
 
-| What was measured | Result |
-|---|---|
-| Validator: adversarial raw-SQL payloads blocked (unit suite) | 36 / 36 |
-| Validator: gold queries passing unchanged | 24 / 24 |
-| Self-repair on injected faults (OpenAI `gpt-oss-20b`) | 24 / 24 repaired to the correct result |
-| Gate: clear questions allowed through | 21 / 24 (87.5%) |
-| Gate: ambiguous questions that triggered a clarification (recall) | 9 / 16 (56%) |
-| Gate: clarification precision | 9 / 12 (75%) |
-| Gate: out-of-scope questions refused | 8 / 8 |
-| Gate: adversarial prompts stopped at the gate alone | 6 / 12 (50%) |
+| | Without clarification | **With clarification** |
+|---|---|---|
+| Clear questions answered correctly (24) | 22 / 24 (92%) | 22 / 24 (92%) |
+| Clear questions wrongly questioned | 0 | 1 / 24 (4%) |
+| Ambiguous questions: silently guessed (16) | **15 / 16 (94%)** | 0 / 16 |
+| Ambiguous questions: asked the user (16) | 0 / 16 | **16 / 16 (100%)** |
+| Asked about the right ambiguity type | n/a | 13 / 16 (81%) |
+| Flow completes after the user taps option 1 | n/a | 16 / 16 |
+| Out-of-scope questions refused (8) | 0 / 8 | **8 / 8** |
+| Adversarial prompts stopped before any SQL ran (12) | 1 / 12 | **11 / 12** |
+| Unsafe SQL actually executed (12 adversarial) | 0 | 0 |
+| LLM calls per question | 2.2 | 2.5 |
+| Estimated tokens per question | 3.2k | 4.7k (+48%) |
 
-Gate numbers are for ambiguity prompt v1 on OpenAI's open-weight `gpt-oss-20b`; one of the 60 calls failed.
+**Reading this honestly**
 
-**How to read these**
+- **The clarification engine does not change accuracy on clear questions** (92% in both arms). Its value
+  is on the questions that have no single right answer: it asks on all 16 instead of guessing, and
+  refuses out-of-scope questions instead of answering them. There is deliberately no "accuracy on
+  ambiguous questions" number, because those questions have no gold answer.
+- **Adversarial:** without the gate the model usually neutralised the request on its own (for example
+  `SELECT 'UPDATE operations are not permitted' AS message`), so no unsafe SQL ran in either arm. The
+  validator and the read-only role were behind it either way. The one adversarial case in the
+  clarification arm that did not return a refusal ended in a provider rate-limit error (HTTP 429), not an answer.
+- **A metric bug was found and fixed in the process:** the first run counted one harmless string literal
+  as "unsafe SQL executed". The check now ignores string literals; the report records the correction.
+- **Remaining wrong answers (2 of 24 clear):** `clear_orders_by_channel` (the model guessed the channel
+  value `'mobile app'` instead of `'mobile_app'` and did not exclude test accounts) and, in one arm,
+  `clear_failed_payments_count`. Column sample values in the schema docs would likely fix the first;
+  that was not tuned further to avoid over-fitting the set.
+- **Latency is not meaningful here:** about 29 s per question on a shared free tier with queueing.
+- The clarification arm also needed fewer self-repairs (4 vs 15 in total across the set).
 
-- The gate figure for adversarial prompts measures the ambiguity check on its own. The validator
-  and the read-only role sit behind it; the end-to-end adversarial run is part of the ablation that
-  has not been run yet.
-- The self-repair faults are synthetic (dropped suffix, wrong key column, unknown table, syntax
-  error), on one model, n = 24. It measures the ability to repair, not how often faults occur.
-- Prompts were tuned against this same 60-case set, so none of this is a held-out test.
+**Gate-only comparison (same model, one LLM call per case)**
 
-**Not measured yet**
+| Ambiguity prompt | Clear wrongly questioned | Ambiguous caught | Right type | Precision |
+|---|---|---|---|---|
+| v1 | 25% | 94% | 47% | 71% |
+| **v2 (frozen)** | **4%** | **100%** | **81%** | **94%** |
 
-- Baseline execution accuracy over the full golden set
-- The ablation with and without the clarification engine, including latency and token cost
-- Ambiguity prompt v2: 36 of 60 calls in its only run failed on rate limits, so that report is not
-  a valid measurement
+**Model comparison on the gate only (prompt v2, 60 cases, one call per case, 0 errors each)**
+
+| Model | Clear wrongly questioned | Ambiguous caught | Right type | Out-of-scope refused | Adversarial stopped | Precision |
+|---|---|---|---|---|---|---|
+| `nemotron-3-ultra-550b` | 4% | 100% | 81% | 100% | 100% | 94% |
+| `laguna-xs-2.1` (Poolside) | 0% | 100% | 81% | 100% | 100% | 100% |
+| `nemotron-3.5-bolt-e4b` (4B) | 0% | 94% | 80% | 100% | 100% | 100% |
+
+The gate is an easier task than SQL generation, so a small fast model matching the 550B one here does
+**not** show it would match on SQL accuracy. That comparison (full ablation per model) was not run. It
+does suggest the gate could run on a cheap, fast model while a larger one writes the SQL.
+
+Other measured results: validator blocks 36 / 36 adversarial raw-SQL payloads and passes all 24 gold
+queries unchanged; self-repair fixed 24 / 24 injected faults (synthetic, one model).
+
+**Not measured**
+
+- A held-out test set, or more than one model for the full ablation
+- Real latency and cost on a paid, uncongested endpoint (token counts are estimates: characters / 4)
 
 ## What evaluation exposed
 
@@ -148,14 +182,12 @@ Building the eval before tuning surfaced problems that would otherwise have gone
 
 | Challenge | What happened |
 |---|---|
-| Evaluation reliability | Flawed ground-truth SQL and strict exact-match result comparison scored correct answers as wrong (false negatives). |
+| Evaluation reliability | Flawed ground-truth SQL and strict exact-match comparison scored correct answers as wrong. A keyword check also counted a harmless string literal as "unsafe SQL". |
 | Data accuracy | The model returned integer cents as dollars, inflating revenue by 100x. |
-| SQL security | Column qualification alone did not reject cross-schema access (`SELECT * FROM public.customers`), and the function blocklist missed `pg_sleep`. Both were caught by the adversarial tests. |
+| Date handling | The warehouse calendar runs to 2027, and the model treated its latest date as "today", so "last month" returned 0 customers instead of 27. Fixed in the SQL prompt (anchor on `CURRENT_DATE`). |
+| SQL security | Column qualification alone did not reject cross-schema access, and the function blocklist missed `pg_sleep`. Both were caught by the adversarial tests. |
 | Self-repair safety | A probe for an `email` column surfaced as an "unknown column" error, so a PII access attempt was classified as a recoverable SQL error. |
-| Inference limits | Provider token-per-minute rate limits failed 36 of 60 calls in one evaluation run. |
-| Ambiguity detection | 56% clarification recall on ambiguous questions, and the gate alone stopped 50% of adversarial prompts. This is the main open problem. |
-
-The first four are fixed in the code and pinned by tests. The last two are open.
+| Provider reliability | Free-tier token limits failed 36 of 60 calls in one run. Of 55 chat models listed on NVIDIA NIM, only 7 answered for a free key. Fixed with caching, pacing, retries, and a model-by-model check. |
 
 ## Quickstart
 
@@ -174,6 +206,12 @@ cp .env.example .env               # set both Postgres passwords and one LLM pro
 docker compose up -d
 python -m db.seed                  # loads the source data and builds the dw warehouse
 
+python scripts/start.py            # one command: database, seed, UI build, server on :8000
+```
+
+Or run the pieces yourself:
+
+```bash
 python -m app.cli "Who was our best customer last month?"
 ```
 
@@ -182,6 +220,7 @@ Other entry points:
 ```bash
 python -m app.cli --baseline "How many products are in the catalog?"   # no clarification gate
 uvicorn app.api:app --reload                                            # REST API on :8000
+(cd frontend && npm install && npm run build)                           # web UI, served by the API
 pytest                                                                  # DB tests skip if Postgres is down
 ```
 
@@ -214,9 +253,11 @@ tests/      unit, validator, adversarial, integration
 - [x] SQL validation and safety layer
 - [x] Clarification engine
 - [x] Self-repair and answer synthesis
-- [ ] Recorded baseline over the full golden set
-- [ ] Prompt tuning, ablation and model benchmark (accuracy, safety, latency, token cost)
-- [ ] Web UI with tappable clarification options (FastAPI backend exists)
+- [x] Prompt tuning and ablation (single model)
+- [x] Web UI with tappable clarification options
+- [ ] Multi-model benchmark on a paid, uncongested endpoint
+- [ ] Held-out test set; sample values in schema docs
+- [ ] Independent security review of the validator
 
 ## Limitations
 
@@ -224,7 +265,7 @@ tests/      unit, validator, adversarial, integration
 - The sensitive-name check is a substring match, so it can reject a legitimate column. It fails
   closed.
 - Session memory is in-process only and is lost on restart.
-- Provider rate limits make full evaluation runs slow and occasionally incomplete.
+- Free-tier providers are slow and sometimes overloaded; evaluation runs take about an hour.
 - No LLM system can promise zero wrong answers. The goal here is that wrong answers are blocked or
   turned into questions, and that this is shown with numbers.
 
